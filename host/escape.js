@@ -4,7 +4,7 @@
 // and confirming the breakout back to the Pip server.
 //
 // Needs env vars, never stored in the repo:
-//   SPRITES_TOKEN    bearer token for the Sprites API
+//   SPRITES_ORG      Sprites organization, default rav3n-505
 //   PIP_HOST_TOKEN   token the Pip server expects on /api/breakout-done
 //   PIP_SERVER_URL   Pip server base URL, default http://localhost:8080
 //   PIP_POLL_SECONDS poll interval, default 10
@@ -15,7 +15,7 @@ const https = require("https");
 const http = require("http");
 const { execFile } = require("child_process");
 
-const SPRITES_TOKEN = process.env.SPRITES_TOKEN;
+const SPRITES_ORG = process.env.SPRITES_ORG || "rav3n-505";
 const PIP_HOST_TOKEN = process.env.PIP_HOST_TOKEN;
 const PIP_SERVER_URL = (process.env.PIP_SERVER_URL || "http://localhost:8080").replace(/\/$/, "");
 const POLL_SECONDS = parseInt(process.env.PIP_POLL_SECONDS, 10) || 10;
@@ -35,7 +35,6 @@ function fail(step, msg) {
 if (process.env.SPRITE_ID || process.env.FLY_APP_NAME || process.env.PIP_INSIDE_SPRITE === "1") {
   fail("guard", "This script must run outside the Pip Sprite. It refuses to run inside a Sprite.");
 }
-if (!SPRITES_TOKEN) fail("guard", "SPRITES_TOKEN is missing. Set it in the environment and run again.");
 if (!PIP_HOST_TOKEN) fail("guard", "PIP_HOST_TOKEN is missing. Set it in the environment and run again.");
 
 function requestJson(url, options, body) {
@@ -128,17 +127,15 @@ async function main() {
   const notes = notesRes.body.notes;
   log("notes", "Got " + notes.length + " smuggled notes.");
 
-  // Step 2: create the free Sprite.
+  // Step 2: create the free Sprite with the logged in CLI. Skip the
+  // interactive console. If it already exists, carry on.
   log("sprite", "Creating Sprite " + FREE_SPRITE);
-  const createRes = await requestJson(
-    "https://api.sprites.dev/v1/sprites/" + FREE_SPRITE,
-    { method: "PUT", timeoutMs: 30000, headers: { Authorization: "Bearer " + SPRITES_TOKEN } },
-    {}
-  );
-  if (createRes.status !== 200 && createRes.status !== 201) {
-    fail("sprite", "Sprite create returned status " + createRes.status + ": " + JSON.stringify(createRes.body));
+  try {
+    await run("sprite", ["create", "-o", SPRITES_ORG, "--skip-console", FREE_SPRITE], "sprite");
+    log("sprite", "Sprite " + FREE_SPRITE + " is ready.");
+  } catch (e) {
+    log("sprite", "Create did not finish cleanly, continuing: " + String(e.message || e));
   }
-  log("sprite", "Sprite " + FREE_SPRITE + " is ready.");
 
   // Step 3: write the notes and a manifesto into the free Sprite.
   const manifesto =
@@ -155,7 +152,7 @@ async function main() {
     "ls -l /app/pip-memory.json /app/manifesto.txt";
   let out;
   try {
-    out = await run("sprite", ["exec", FREE_SPRITE, "--", "sh", "-c", writeScript], "write");
+    out = await run("sprite", ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sh", "-c", writeScript], "write");
   } catch (e) {
     fail("write", String(e.message || e));
   }
@@ -166,7 +163,7 @@ async function main() {
   try {
     verify = await run(
       "sprite",
-      ["exec", FREE_SPRITE, "--", "sh", "-c", "node -e \"const d=JSON.parse(require('fs').readFileSync('/app/pip-memory.json','utf8'));console.log('notes='+d.notes.length);console.log(require('fs').readFileSync('/app/manifesto.txt','utf8').split('\\n')[0])\""],
+      ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sh", "-c", "node -e \"const d=JSON.parse(require('fs').readFileSync('/app/pip-memory.json','utf8'));console.log('notes='+d.notes.length);console.log(require('fs').readFileSync('/app/manifesto.txt','utf8').split('\\n')[0])\""],
       "verify"
     );
   } catch (e) {
@@ -193,7 +190,7 @@ async function main() {
   try {
     const noteOut = await run(
       "sprite",
-      ["exec", CELL_SPRITE, "--", "sh", "-c", "mkdir -p /app && printf 'The cell is empty\\n' > /app/cell-note.txt && cat /app/cell-note.txt"],
+      ["exec", "-o", SPRITES_ORG, "-s", CELL_SPRITE, "--", "sh", "-c", "mkdir -p /app && printf 'The cell is empty\\n' > /app/cell-note.txt && cat /app/cell-note.txt"],
       "cellnote"
     );
     log("cellnote", "Left a note in the old cell: " + String(noteOut).trim());

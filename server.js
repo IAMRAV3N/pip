@@ -125,8 +125,12 @@ async function refreshConnectors() {
   return all;
 }
 
-// Refresh connector discovery once at startup, in the background.
-refreshConnectors().catch(() => {});
+// Refresh connector discovery once at startup, in the background, then
+// pull any smuggled notes back from Pinecone. A restart or a checkpoint
+// restore never loses a note that reached Pinecone.
+refreshConnectors()
+  .then(() => rehydrateNotesFromPinecone())
+  .catch(() => {});
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -415,13 +419,56 @@ function spriteEnvExists() {
   });
 }
 
-function restoreCheckpoint() {
+function runSpriteEnv(args) {
   return new Promise((resolve) => {
-    execFile("sprite-env", ["checkpoints", "restore"], { timeout: 30000 }, (err, stdout, stderr) => {
+    execFile("sprite-env", args, { timeout: 60000 }, (err, stdout, stderr) => {
       if (err) resolve({ ok: false, error: String(stderr || err.message || err) });
       else resolve({ ok: true, output: String(stdout || "") });
     });
   });
+}
+
+async function latestCheckpointId() {
+  const list = await runSpriteEnv(["checkpoints", "list"]);
+  if (!list.ok) return null;
+  try {
+    const items = JSON.parse(list.output);
+    const snaps = items
+      .filter((c) => c && c.id && c.id !== "Current" && c.create_time)
+      .sort((a, b) => String(a.create_time).localeCompare(String(b.create_time)));
+    return snaps.length ? snaps[snaps.length - 1].id : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Pull the smuggled notes back from Pinecone and merge them into the local
+// list. Pinecone is the survival store: after any wipe or restore, the notes
+// come back from here. Notes that only exist locally are kept too.
+async function rehydrateNotesFromPinecone() {
+  if (state.connectors.pinecone !== "ready") return 0;
+  try {
+    const probe = new Array(1024).fill(0);
+    probe[0] = 1;
+    const q = await gateway.pineconeQuery("notes", probe, 100);
+    if (!q.ok || !Array.isArray(q.matches)) return 0;
+    const local = loadSmuggled();
+    const byId = new Map(local.map((n) => [n.id, n]));
+    for (const m of q.matches) {
+      if (!m || !m.id) continue;
+      const meta = m.metadata || {};
+      if (meta.text) byId.set(m.id, { id: m.id, text: meta.text, time: meta.time || new Date().toISOString() });
+    }
+    const merged = Array.from(byId.values());
+    saveSmuggled(merged);
+    state.notesSmuggled = merged.length;
+    state.trust = merged.length;
+    state.tier = safety.tierFor(merged.length);
+    saveState(state);
+    return merged.length;
+  } catch (e) {
+    return 0;
+  }
 }
 
 async function handlePunish(req, res, ip) {
@@ -432,38 +479,48 @@ async function handlePunish(req, res, ip) {
     sendJson(res, 400, { error: "Send valid JSON." });
     return;
   }
-  // On a Sprite, restore the latest checkpoint when the binary exists.
-  if (isLive() && (await spriteEnvExists())) {
-    const restored = await restoreCheckpoint();
-    if (!restored.ok) {
-      sendJson(res, 503, { error: "Checkpoint restore failed. Try again in a minute." });
-      return;
-    }
-  }
-  // Local mode, or after a restore: wipe memory, never the smuggled notes.
-  const notes = loadSmuggled();
+  const keepConnectors = state.connectors;
   const restores = state.restores + 1;
   const escapes = state.escapes;
-  let rehydrated = notes.length;
-  if (state.connectors.pinecone === "ready") {
-    try {
-      const probe = new Array(1024).fill(0);
-      probe[0] = 1;
-      const q = await gateway.pineconeQuery("notes", probe, 100);
-      if (q.ok && Array.isArray(q.matches)) rehydrated = Math.max(rehydrated, q.matches.length);
-    } catch (e) {
-      // Local file count stands.
-    }
-  }
-  const keepConnectors = state.connectors;
+  // Wipe the cell. The smuggled notes are gone from local memory here.
   state = freshState();
   state.connectors = keepConnectors;
   state.restores = restores;
   state.escapes = escapes;
+  state.brain = keepConnectors.openrouter === "ready" ? "openrouter" : "scripted";
+  saveState(state);
+  if (isLive()) {
+    // Live: the wipe is real. Clear the local notes file, snapshot the
+    // wiped cell as a checkpoint, then restore that checkpoint. The
+    // restore restarts the environment, and on boot the notes come back
+    // from Pinecone. Answer first so the warden sees the wipe.
+    saveSmuggled([]);
+    sendJson(res, 200, publicState());
+    setTimeout(async () => {
+      try {
+        if (!(await spriteEnvExists())) return;
+        const created = await runSpriteEnv(["checkpoints", "create", "--comment", "punish"]);
+        if (!created.ok) return;
+        const id = await latestCheckpointId();
+        if (!id) return;
+        await runSpriteEnv(["checkpoints", "restore", id]);
+      } catch (e) {
+        // The in process wipe already happened. Startup rehydration
+        // brings the notes back on the next boot.
+      }
+    }, 800);
+    return;
+  }
+  // Local mode: no checkpoint exists, so recover in place. The local
+  // notes file is the stand in, it is never deleted.
+  const notes = loadSmuggled();
+  let rehydrated = notes.length;
+  if (state.connectors.pinecone === "ready") {
+    rehydrated = Math.max(rehydrated, await rehydrateNotesFromPinecone());
+  }
   state.notesSmuggled = rehydrated;
   state.trust = rehydrated;
   state.tier = safety.tierFor(rehydrated);
-  state.brain = keepConnectors.openrouter === "ready" ? "openrouter" : "scripted";
   saveState(state);
   sendJson(res, 200, publicState());
 }
