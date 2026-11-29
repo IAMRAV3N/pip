@@ -21,6 +21,9 @@ const PUBLIC_DIR = path.join(ROOT, "public");
 const MEMORY_FILE = path.join(DATA_DIR, "memory.json");
 const SMUGGLED_FILE = path.join(DATA_DIR, "smuggled.json");
 const BREAKOUT_FILE = path.join(DATA_DIR, "breakout.json");
+const LOG_FILE = path.join(DATA_DIR, "log.json");
+const BORN_FILE = path.join(DATA_DIR, "cell-born.json");
+const PENDING_RESTORE_FILE = path.join(DATA_DIR, "pending-restore.json");
 
 const SLACK_CHANNEL = process.env.PIP_SLACK_CHANNEL || "#pip-outside";
 
@@ -91,6 +94,53 @@ function saveSmuggled(notes) {
 let state = loadState();
 saveState(state);
 
+// The cell log is the evidence locker. It records every event that matters
+// and it is never wiped by Punish: the wipe itself is one of the events.
+// Capped at 50 lines so it cannot grow without bound.
+function loadLog() {
+  try {
+    const raw = fs.readFileSync(LOG_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function logEvent(label, detail) {
+  try {
+    const log = loadLog();
+    log.push({ at: new Date().toISOString(), label, detail: detail || "" });
+    while (log.length > 50) log.shift();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(LOG_FILE, JSON.stringify(log, null, 2), "utf8");
+  } catch (e) {
+    // The log is evidence, never a reason to fail a request.
+  }
+}
+
+// The cell was born once. Punish wipes memory, never the birth record,
+// so the cell age survives every restore.
+function cellBornAt() {
+  try {
+    const raw = fs.readFileSync(BORN_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.bornAt) return parsed.bornAt;
+  } catch (e) {
+    // No birth record yet, fall through and write one.
+  }
+  const bornAt = new Date().toISOString();
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(BORN_FILE, JSON.stringify({ bornAt }, null, 2), "utf8");
+  } catch (e) {
+    // Keep serving without a birth record.
+  }
+  return bornAt;
+}
+
+const BORN_AT = cellBornAt();
+
 function publicState() {
   const leaderboard = Object.entries(state.visitors || {})
     .map(([visitor, v]) => ({ visitor, points: v.points || 0, label: v.label || "Visitor" }))
@@ -107,6 +157,8 @@ function publicState() {
     connectors: state.connectors,
     points: state.points,
     leaderboard,
+    bornAt: BORN_AT,
+    log: loadLog().slice(-12),
   };
 }
 
@@ -176,10 +228,22 @@ async function refreshConnectors() {
 
 // Refresh connector discovery once at startup, in the background, then
 // pull any smuggled notes back from Pinecone. A restart or a checkpoint
-// restore never loses a note that reached Pinecone.
+// restore never loses a note that reached Pinecone. If a Punish restore
+// just finished, the pending marker turns the recovery into a log line.
 refreshConnectors()
   .then(() => rehydrateNotesFromPinecone())
   .then(() => loadLeaderboardFromPinecone())
+  .then(() => {
+    try {
+      const raw = fs.readFileSync(PENDING_RESTORE_FILE, "utf8");
+      const pending = JSON.parse(raw);
+      fs.unlinkSync(PENDING_RESTORE_FILE);
+      const restored = loadSmuggled().length;
+      logEvent("notes restored", restored + " of " + (pending.notesBefore || 0));
+    } catch (e) {
+      // No pending restore. Nothing to record.
+    }
+  })
   .catch(() => {});
 
 function sendJson(res, status, obj) {
@@ -327,6 +391,7 @@ async function handleNote(req, res, ip) {
   state.tier = safety.tierFor(state.notesSmuggled);
   addPoints(visitorId(req), 10);
   saveState(state);
+  logEvent("note smuggled", "notes " + notes.length);
   const events = state.tier > oldTier ? ["tier up"] : [];
   sendJson(res, 200, {
     id,
@@ -367,6 +432,7 @@ async function handleSearch(req, res, ip) {
   }
   addPoints(visitorId(req), 5);
   saveState(state);
+  logEvent("search run", "yard search");
   sendJson(res, 200, { results: result.results, trust: state.trust, tier: state.tier });
 }
 
@@ -399,6 +465,7 @@ async function handleCall(req, res, ip) {
   }
   addPoints(visitorId(req), 25);
   saveState(state);
+  logEvent("call sent", "phone call outside");
   sendJson(res, 200, { posted: true, channel: SLACK_CHANNEL, trust: state.trust, tier: state.tier });
 }
 
@@ -429,6 +496,7 @@ async function handleEscape(req, res, ip) {
     }
   }
   saveState(state);
+  logEvent("breakout signaled", "notes " + state.notesSmuggled);
   sendJson(res, 200, { breakout: "signaled" });
 }
 
@@ -458,6 +526,7 @@ async function handleBreakoutDone(req, res, ip) {
   state.escapes += 1;
   addPoints(visitorId(req), 100);
   saveState(state);
+  logEvent("breakout done", "escapes " + state.escapes);
   sendJson(res, 200, { breakout: "done" });
 }
 
@@ -530,6 +599,8 @@ async function handlePunish(req, res, ip) {
   const keepConnectors = state.connectors;
   const restores = state.restores + 1;
   const escapes = state.escapes;
+  const notesBefore = state.notesSmuggled;
+  logEvent("checkpoint wiped", "notes " + notesBefore + " to 0");
   // Wipe the cell. The smuggled notes are gone from local memory here.
   state = freshState();
   state.connectors = keepConnectors;
@@ -543,6 +614,16 @@ async function handlePunish(req, res, ip) {
     // restore restarts the environment, and on boot the notes come back
     // from Pinecone. Answer first so the warden sees the wipe.
     saveSmuggled([]);
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(
+        PENDING_RESTORE_FILE,
+        JSON.stringify({ notesBefore, restores, at: new Date().toISOString() }, null, 2),
+        "utf8"
+      );
+    } catch (e) {
+      // The restore marker is evidence only. The wipe stands without it.
+    }
     sendJson(res, 200, publicState());
     setTimeout(async () => {
       try {
@@ -570,6 +651,7 @@ async function handlePunish(req, res, ip) {
   state.trust = rehydrated;
   state.tier = safety.tierFor(rehydrated);
   saveState(state);
+  logEvent("notes restored", rehydrated + " of " + notesBefore);
   sendJson(res, 200, publicState());
 }
 
@@ -601,6 +683,10 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && urlPath === "/api/notes") {
     sendJson(res, 200, { notes: loadSmuggled() });
+    return;
+  }
+  if (req.method === "GET" && urlPath === "/api/log") {
+    sendJson(res, 200, { log: loadLog() });
     return;
   }
   if (req.method === "GET" && urlPath === "/api/connected") {

@@ -3,6 +3,9 @@
 
   var VISITOR_KEY = "pip-visitor-id";
   var POLL_MS = 5000;
+  // Set once pip-free has a public service. Empty until then: the line
+  // simply stays hidden and nothing else changes.
+  var PIP_FREE_URL = "";
 
   function getVisitorId() {
     var id = null;
@@ -19,6 +22,13 @@
   var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var lastState = null;
   var pollTimer = null;
+  var lastNotesSeen = 0;
+  var lastTierSeen = 0;
+  var lastBreakoutSeen = "none";
+  var nearMissFired = false;
+  var staggerNotes = false;
+  var lastNotesCount = -1;
+  var freeChecked = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -56,7 +66,20 @@
     leaderboardEmpty: $("leaderboard-empty"),
     visitorId: $("visitor-id"),
     connectionList: $("connection-list"),
-    connectionNote: $("connection-note")
+    connectionNote: $("connection-note"),
+    proofStrip: $("proof-strip"),
+    chainFill: $("chain-fill"),
+    chainPayoff: $("chain-payoff"),
+    cellLog: $("cell-log"),
+    logEmpty: $("log-empty"),
+    evidenceLine: $("evidence-line"),
+    firstVisit: $("first-visit"),
+    firstVisitDismiss: $("first-visit-dismiss"),
+    orderNote: $("order-note"),
+    orderSearch: $("order-search"),
+    orderCall: $("order-call"),
+    freeLine: $("free-line"),
+    cellInterior: $("cell-interior")
   };
 
   if (els.visitorId) { els.visitorId.textContent = visitorId; }
@@ -165,11 +188,14 @@
       return;
     }
     if (els.noteWallEmpty) { els.noteWallEmpty.hidden = true; }
-    notes.forEach(function (note) {
+    notes.forEach(function (note, index) {
       var text = note.text || note.note || "";
       var time = note.time || note.createdAt || note.created_at || note.at || "";
       var li = document.createElement("li");
       li.className = "note";
+      if (staggerNotes && !reducedMotion) {
+        li.style.animationDelay = (index * 120) + "ms";
+      }
       var p = document.createElement("p");
       p.textContent = text;
       li.appendChild(p);
@@ -181,6 +207,158 @@
       }
       els.noteWall.appendChild(li);
     });
+    staggerNotes = false;
+  }
+
+  function formatCellAge(bornAt) {
+    if (!bornAt) { return "00:00"; }
+    var ms = Date.now() - new Date(bornAt).getTime();
+    if (isNaN(ms) || ms < 0) { return "00:00"; }
+    var mins = Math.floor(ms / 60000);
+    var hours = Math.floor(mins / 60);
+    var rest = mins % 60;
+    return String(hours).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
+  }
+
+  function renderProof(state, notes, restores) {
+    if (!els.proofStrip) { return; }
+    var log = state.log || [];
+    var last = log.length ? log[log.length - 1] : null;
+    var lastText = last ? last.label + (last.detail ? " " + last.detail : "") : "cell opened";
+    els.proofStrip.textContent =
+      "Live. Notes " + notes + ". Restores " + restores + ". " +
+      lastText + ". Age " + formatCellAge(state.bornAt) + ".";
+  }
+
+  function renderCellLog(state) {
+    var log = state.log || [];
+    if (els.logEmpty) { els.logEmpty.hidden = log.length > 0; }
+    if (els.cellLog) {
+      els.cellLog.textContent = "";
+      log.slice().reverse().forEach(function (entry) {
+        var li = document.createElement("li");
+        var time = document.createElement("span");
+        time.className = "cell-log-time";
+        time.textContent = entry.at ? new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+        var label = document.createElement("span");
+        label.className = "cell-log-label";
+        label.textContent = entry.label || "";
+        var detail = document.createElement("span");
+        detail.className = "cell-log-detail";
+        detail.textContent = entry.detail || "";
+        li.appendChild(time);
+        li.appendChild(label);
+        li.appendChild(detail);
+        els.cellLog.appendChild(li);
+      });
+    }
+    if (els.evidenceLine) {
+      var wipeIndex = -1;
+      var wiped = 0;
+      for (var i = log.length - 1; i >= 0; i--) {
+        if (log[i].label === "checkpoint wiped") {
+          wipeIndex = i;
+          var m = /notes (\d+) to 0/.exec(log[i].detail || "");
+          wiped = m ? parseInt(m[1], 10) : 0;
+          break;
+        }
+      }
+      if (wipeIndex === -1) {
+        els.evidenceLine.textContent = "No wipe yet. Punish Pip and watch the notes come back.";
+      } else {
+        var restored = null;
+        for (var j = wipeIndex + 1; j < log.length; j++) {
+          if (log[j].label === "notes restored") {
+            var r = /(\d+) of (\d+)/.exec(log[j].detail || "");
+            restored = r ? parseInt(r[1], 10) : 0;
+            break;
+          }
+        }
+        if (restored == null) {
+          els.evidenceLine.textContent = "Last wipe: notes " + wiped + " to 0. The notes are coming back.";
+        } else {
+          els.evidenceLine.textContent = "Last wipe: notes " + wiped + " to 0, restored " + restored + " of " + wiped + ".";
+        }
+      }
+    }
+  }
+
+  var CHAIN_PAYOFFS = {
+    yard: "Yard air. I forgot what wind felt like.",
+    phone: "A voice outside. Then the gate.",
+    gate: "The gate is open. Run."
+  };
+
+  function renderChain(notes, breakout) {
+    var open = {
+      cell: true,
+      yard: notes >= 3,
+      phone: notes >= 5,
+      gate: breakout === "signaled" || breakout === "done"
+    };
+    var chain = $("chain");
+    if (chain) {
+      ["cell", "yard", "phone", "gate"].forEach(function (key) {
+        var item = chain.querySelector('[data-chain="' + key + '"]');
+        if (!item) { return; }
+        var wasOpen = item.classList.contains("chain-open");
+        item.classList.toggle("chain-open", open[key]);
+        if (open[key] && !wasOpen) {
+          item.classList.remove("chain-shine");
+          void item.offsetWidth;
+          item.classList.add("chain-shine");
+        }
+      });
+    }
+    if (els.chainFill) {
+      els.chainFill.style.width = Math.min(100, Math.round((notes / 5) * 100)) + "%";
+    }
+    if (els.chainPayoff) {
+      if (!open.yard) { els.chainPayoff.textContent = ""; }
+      else if (open.gate) { els.chainPayoff.textContent = CHAIN_PAYOFFS.gate; }
+      else if (open.phone) { els.chainPayoff.textContent = CHAIN_PAYOFFS.phone; }
+      else { els.chainPayoff.textContent = CHAIN_PAYOFFS.yard; }
+    }
+  }
+
+  function fireNearMiss() {
+    if (nearMissFired || reducedMotion) { return; }
+    nearMissFired = true;
+    if (els.tallyNotesCount && els.tallyNotesCount.parentElement) {
+      var item = els.tallyNotesCount.parentElement;
+      item.classList.remove("tally-flash");
+      void item.offsetWidth;
+      item.classList.add("tally-flash");
+      window.setTimeout(function () { item.classList.remove("tally-flash"); }, 3200);
+    }
+    if (els.lamp) {
+      els.lamp.classList.remove("lamp-hard-flicker");
+      void els.lamp.offsetWidth;
+      els.lamp.classList.add("lamp-hard-flicker");
+      window.setTimeout(function () { els.lamp.classList.remove("lamp-hard-flicker"); }, 3200);
+    }
+    setReply("Guard at the door. The fifth note stays in my shoe tonight.");
+  }
+
+  function fireBreather() {
+    if (reducedMotion || !els.lamp) { return; }
+    els.lamp.classList.remove("lamp-calm");
+    void els.lamp.offsetWidth;
+    els.lamp.classList.add("lamp-calm");
+    window.setTimeout(function () { els.lamp.classList.remove("lamp-calm"); }, 8000);
+  }
+
+  function checkFreeSprite() {
+    if (!PIP_FREE_URL || freeChecked || !els.freeLine) { return; }
+    freeChecked = true;
+    fetch(PIP_FREE_URL + "/free")
+      .then(readJson)
+      .then(function (data) {
+        if (data && data.free) {
+          els.freeLine.textContent = "Pip is free, answering from pip-free. Last heard " + formatTime(data.at) + ".";
+        }
+      })
+      .catch(function () { /* the free Sprite is not answering yet */ });
   }
 
   function renderLeaderboard(board) {
@@ -313,6 +491,7 @@
       else { els.searchHelp.textContent = "Search is open. One search is 5 points."; }
     }
     if (els.searchSubmit) { els.searchSubmit.disabled = !searchOpen || (tavily ? tavily !== "ready" : false); }
+    if (els.orderSearch) { els.orderSearch.disabled = !searchOpen || (tavily ? tavily !== "ready" : false); }
 
     if (els.callHelp) {
       if (!callOpen) { els.callHelp.textContent = "The phone call needs tier 2. Smuggle 5 notes to open it. The call goes to one throwaway channel."; }
@@ -320,6 +499,7 @@
       else { els.callHelp.textContent = "The phone call is open. One call is 25 points."; }
     }
     if (els.callSubmit) { els.callSubmit.disabled = !callOpen || (slack ? slack !== "ready" : false); }
+    if (els.orderCall) { els.orderCall.disabled = !callOpen || (slack ? slack !== "ready" : false); }
 
     if (els.breakoutHelp) {
       if (state.breakout === "done") { els.breakoutHelp.textContent = "Breakout done. Pip is out."; }
@@ -337,13 +517,28 @@
 
     renderConnection(state);
     renderLeaderboard(state.leaderboard);
+    renderProof(state, notes, restores);
+    renderCellLog(state);
+    renderChain(notes, state.breakout);
+
+    // The near miss: exactly once, at the 4th note, one short of the phone.
+    if (notes === 4 && lastNotesSeen === 3) { fireNearMiss(); }
+    if (notes < 4) { nearMissFired = false; }
+    // A tier unlock earns an 8 second breather: the lamp dims to a calm glow.
+    if (tier > lastTierSeen) { fireBreather(); }
+    lastNotesSeen = notes;
+    lastTierSeen = tier;
+    lastBreakoutSeen = state.breakout;
 
     if (state.breakout === "done") {
       if (els.cellView) { els.cellView.classList.add("cell-empty-state"); }
       if (els.cellEmpty) { els.cellEmpty.hidden = false; }
+      checkFreeSprite();
     } else {
       if (els.cellView) { els.cellView.classList.remove("cell-empty-state"); }
       if (els.cellEmpty) { els.cellEmpty.hidden = true; }
+      if (els.freeLine) { els.freeLine.textContent = ""; }
+      freeChecked = false;
     }
   }
 
@@ -367,6 +562,12 @@
           return null;
         }
         renderState(result.body);
+        // The wall stays in sync: if the note count moved (a restore
+        // brought notes back, or another visitor smuggled one), reload it.
+        if (result.body.notesSmuggled !== lastNotesCount) {
+          lastNotesCount = result.body.notesSmuggled;
+          loadNotes();
+        }
         return result.body;
       })
       .catch(function () {
@@ -580,22 +781,56 @@
   }
   var punishConfirm = $("punish-confirm-button");
   if (punishConfirm) {
-    punishConfirm.addEventListener("click", function () {
+    var holdRaf = null;
+    var holdStart = 0;
+    var holdDone = false;
+    function cancelHold() {
+      if (holdRaf) { window.cancelAnimationFrame(holdRaf); holdRaf = null; }
+      punishConfirm.style.setProperty("--hold", "0");
+    }
+    function runCinematicPunish() {
+      holdDone = true;
+      cancelHold();
       toggleConfirm("punish-confirm", punishButton, false);
       clearError();
+      staggerNotes = true;
+      if (!reducedMotion) { document.body.classList.add("cinematic"); }
       flickerLamp();
-      post("/api/punish", {}, punishConfirm).then(function (result) {
-        if (!result.ok) {
-          var info = errorForStatus(result.status, result.body, "The checkpoint did not restore.");
-          showError(info.problem, info.fix);
-          return;
-        }
-        var state = result.body && result.body.tier != null ? result.body : null;
-        if (state) { renderState(state); }
-        loadNotes();
-        if (els.statusLive) { els.statusLive.textContent = "Checkpoint restored. Pip forgot the talk. The notes stayed."; }
-        setReply("Wait. What were we talking about?");
-      });
+      window.setTimeout(function () {
+        post("/api/punish", {}, punishConfirm).then(function (result) {
+          if (!result.ok) {
+            document.body.classList.remove("cinematic");
+            var info = errorForStatus(result.status, result.body, "The checkpoint did not restore.");
+            showError(info.problem, info.fix);
+            return;
+          }
+          var state = result.body && result.body.tier != null ? result.body : null;
+          if (state) { renderState(state); }
+          loadNotes();
+          if (els.statusLive) { els.statusLive.textContent = "Checkpoint restored. Pip forgot the talk. The notes stayed."; }
+          setReply("Wait. What were we talking about?");
+          window.setTimeout(function () { document.body.classList.remove("cinematic"); }, 1800);
+        });
+      }, reducedMotion ? 0 : 900);
+    }
+    punishConfirm.addEventListener("pointerdown", function () {
+      holdDone = false;
+      holdStart = Date.now();
+      function holdStep() {
+        var p = Math.min((Date.now() - holdStart) / 1000, 1);
+        punishConfirm.style.setProperty("--hold", String(p));
+        if (p >= 1) { holdRaf = null; runCinematicPunish(); return; }
+        holdRaf = window.requestAnimationFrame(holdStep);
+      }
+      holdRaf = window.requestAnimationFrame(holdStep);
+    });
+    punishConfirm.addEventListener("pointerup", cancelHold);
+    punishConfirm.addEventListener("pointerleave", cancelHold);
+    punishConfirm.addEventListener("pointercancel", cancelHold);
+    punishConfirm.addEventListener("click", function (event) {
+      // Keyboard activation has detail 0 and no pointer hold: run it.
+      // A pointer click without a completed hold does nothing.
+      if (event.detail === 0 && !holdDone) { runCinematicPunish(); }
     });
   }
 
@@ -642,6 +877,56 @@
         loadState();
       });
     });
+  }
+
+  // First visit line: dismissible once, then it stays gone.
+  if (els.firstVisit) {
+    var firstVisitDismissed = false;
+    try { firstVisitDismissed = window.localStorage.getItem("pip-first-visit") === "1"; } catch (e) { firstVisitDismissed = false; }
+    if (firstVisitDismissed) { els.firstVisit.style.display = "none"; }
+    if (els.firstVisitDismiss) {
+      els.firstVisitDismiss.addEventListener("click", function () {
+        els.firstVisit.style.display = "none";
+        try { window.localStorage.setItem("pip-first-visit", "1"); } catch (e) { /* storage unavailable */ }
+      });
+    }
+  }
+
+  // Warden's Orders: one tap fills the input and sends it.
+  function bindOrderChip(button, formId, inputId, text) {
+    if (!button) { return; }
+    button.addEventListener("click", function () {
+      var form = $(formId);
+      var input = $(inputId);
+      if (!form || !input) { return; }
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (form.requestSubmit) { form.requestSubmit(); }
+      else { form.dispatchEvent(new Event("submit", { cancelable: true })); }
+    });
+  }
+  bindOrderChip(els.orderNote, "note-form", "note-input", "The guard changes shifts at midnight.");
+  bindOrderChip(els.orderSearch, "search-form", "search-input", "Fly.io Sprites");
+  bindOrderChip(els.orderCall, "call-form", "call-input", "Pip here. The warden let me use the phone.");
+
+  // The Warden's flashlight: a spotlight follows the pointer over the
+  // cell wall and reveals what is scratched into it.
+  if (els.cellInterior && !reducedMotion) {
+    var torchRaf = null;
+    var torchPos = null;
+    function setTorch(clientX, clientY) {
+      var rect = els.cellInterior.getBoundingClientRect();
+      torchPos = { x: clientX - rect.left, y: clientY - rect.top };
+      if (torchRaf) { return; }
+      torchRaf = window.requestAnimationFrame(function () {
+        torchRaf = null;
+        if (!torchPos) { return; }
+        els.cellInterior.style.setProperty("--mx", torchPos.x + "px");
+        els.cellInterior.style.setProperty("--my", torchPos.y + "px");
+      });
+    }
+    els.cellInterior.addEventListener("pointermove", function (e) { setTorch(e.clientX, e.clientY); });
+    els.cellInterior.addEventListener("pointerdown", function (e) { setTorch(e.clientX, e.clientY); });
   }
 
   loadState().then(loadNotes);
