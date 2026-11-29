@@ -24,6 +24,14 @@ const BREAKOUT_FILE = path.join(DATA_DIR, "breakout.json");
 
 const SLACK_CHANNEL = process.env.PIP_SLACK_CHANNEL || "#pip-outside";
 
+// Fixed probe vector for Pinecone. Notes and leaderboard entries are all
+// found with it, and the server sorts by points or time.
+const PROBE_VECTOR = (() => {
+  const v = new Array(1024).fill(0);
+  v[0] = 1;
+  return v;
+})();
+
 function isLive() {
   return process.env.PIP_LIVE === "1" || !!process.env.FLY_APP_NAME || !!process.env.SPRITE_ID;
 }
@@ -108,6 +116,47 @@ function addPoints(visitorId, n) {
     const v = state.visitors[visitorId] || { points: 0, label: "Visitor " + String(visitorId).slice(0, 4) };
     v.points += n;
     state.visitors[visitorId] = v;
+    saveLeaderboardEntry(visitorId).catch(() => {});
+  }
+}
+
+// The leaderboard lives in Pinecone, namespace "leaderboard", so it
+// survives punish and restores like the notes do. Entries use the fixed
+// probe vector; the query returns them all and the server sorts by points.
+async function saveLeaderboardEntry(visitorId) {
+  if (state.connectors.pinecone !== "ready" || !visitorId) return;
+  const v = state.visitors[visitorId];
+  if (!v) return;
+  try {
+    await gateway.pineconeUpsert("leaderboard", "visitor-" + visitorId, PROBE_VECTOR, {
+      visitor: visitorId,
+      points: v.points,
+      label: v.label || "Visitor",
+    });
+  } catch (e) {
+    // Local points stand. The next points change retries the save.
+  }
+}
+
+async function loadLeaderboardFromPinecone() {
+  if (state.connectors.pinecone !== "ready") return 0;
+  try {
+    const q = await gateway.pineconeQuery("leaderboard", PROBE_VECTOR, 10);
+    if (!q.ok || !Array.isArray(q.matches)) return 0;
+    let n = 0;
+    for (const m of q.matches) {
+      const meta = (m && m.metadata) || {};
+      if (!meta.visitor || typeof meta.points !== "number") continue;
+      const v = state.visitors[meta.visitor] || { points: 0, label: meta.label || "Visitor" };
+      v.points = Math.max(v.points, meta.points);
+      v.label = meta.label || v.label;
+      state.visitors[meta.visitor] = v;
+      n += 1;
+    }
+    if (n) saveState(state);
+    return n;
+  } catch (e) {
+    return 0;
   }
 }
 
@@ -130,6 +179,7 @@ async function refreshConnectors() {
 // restore never loses a note that reached Pinecone.
 refreshConnectors()
   .then(() => rehydrateNotesFromPinecone())
+  .then(() => loadLeaderboardFromPinecone())
   .catch(() => {});
 
 function sendJson(res, status, obj) {
@@ -448,9 +498,7 @@ async function latestCheckpointId() {
 async function rehydrateNotesFromPinecone() {
   if (state.connectors.pinecone !== "ready") return 0;
   try {
-    const probe = new Array(1024).fill(0);
-    probe[0] = 1;
-    const q = await gateway.pineconeQuery("notes", probe, 100);
+    const q = await gateway.pineconeQuery("notes", PROBE_VECTOR, 100);
     if (!q.ok || !Array.isArray(q.matches)) return 0;
     const local = loadSmuggled();
     const byId = new Map(local.map((n) => [n.id, n]));
