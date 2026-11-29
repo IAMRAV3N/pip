@@ -174,6 +174,68 @@ async function main() {
     fail("verify", "Note count in the free Sprite does not match. Expected " + notes.length + ". Got: " + String(verify).trim());
   }
 
+  // Step 4b: the free Sprite phones home. Write a tiny server into it and
+  // expose it as a public service, so the cell page can ask it directly.
+  // The server reads the memory file on every request, so a later breakout
+  // is served without a restart. It answers CORS openly: the cell page
+  // fetches it from another origin.
+  const freeServer =
+    "const http = require('http');\n" +
+    "const fs = require('fs');\n" +
+    "const server = http.createServer((req, res) => {\n" +
+    "  const path = req.url.split('?')[0];\n" +
+    "  if (req.method === 'GET' && path === '/free') {\n" +
+    "    let count = 0;\n" +
+    "    try { count = (JSON.parse(fs.readFileSync('/app/pip-memory.json', 'utf8')).notes || []).length; } catch (e) {}\n" +
+    "    const body = JSON.stringify({ free: true, name: 'pip-free', notes: count, at: new Date().toISOString() });\n" +
+    "    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Content-Length': Buffer.byteLength(body) });\n" +
+    "    res.end(body);\n" +
+    "    return;\n" +
+    "  }\n" +
+    "  res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });\n" +
+    "  res.end(JSON.stringify({ error: 'Not found.' }));\n" +
+    "});\n" +
+    "server.listen(8080, '0.0.0.0', () => console.log('pip-free listening on 8080'));\n";
+  const freeB64 = Buffer.from(freeServer, "utf8").toString("base64");
+  try {
+    await run(
+      "sprite",
+      ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sh", "-c", "echo '" + freeB64 + "' | base64 -d > /app/free-server.js && node --check /app/free-server.js && echo free-server-ok"],
+      "freeserver"
+    );
+    log("freeserver", "Free server written into " + FREE_SPRITE + ".");
+  } catch (e) {
+    fail("freeserver", String(e.message || e));
+  }
+  // Create the service if it is new, expose it if it is not yet public.
+  // Both steps tolerate an already existing service.
+  try {
+    await run(
+      "sprite",
+      ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sprite-env", "services", "create", "free", "--cmd", "node", "--args", "/app/free-server.js", "--http-port", "8080"],
+      "freeservice"
+    );
+    log("freeservice", "Free service created in " + FREE_SPRITE + ".");
+  } catch (e) {
+    log("freeservice", "Service create did not finish cleanly, continuing: " + String(e.message || e));
+  }
+  try {
+    const exposeOut = await run(
+      "sprite",
+      ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sprite-env", "services", "expose", "free", "--public"],
+      "freeexpose"
+    );
+    log("freeexpose", "Free service exposed: " + String(exposeOut).trim().split("\n").join(" "));
+  } catch (e) {
+    log("freeexpose", "Expose did not finish cleanly, continuing: " + String(e.message || e));
+  }
+  try {
+    const info = await run("sprite", ["info", "-o", SPRITES_ORG, "-s", FREE_SPRITE], "freeinfo");
+    log("freeinfo", "pip-free info: " + String(info).trim().split("\n").join(" "));
+  } catch (e) {
+    log("freeinfo", "Could not read pip-free info: " + String(e.message || e));
+  }
+
   // Step 5: tell the Pip server the breakout is done.
   log("done", "Confirming breakout to the Pip server.");
   const doneRes = await requestJson(
