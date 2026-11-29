@@ -4,50 +4,49 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#16181c">
+<meta name="theme-color" content="#0b0e14">
 <title>Pip, Inmate 0001</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gloock&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="grain" aria-hidden="true"></div>
 <a class="skip-link" href="#warden-console">Skip to the warden console</a>
 
 <header class="topbar">
-  <div class="topbar-title">
-    <h1>Pip, Inmate 0001</h1>
-    <p class="topbar-sub">A personal agent locked in a cell. You play the warden.</p>
+  <div class="brand">
+    <p class="brand-kicker">Fly.io Hacksgiving</p>
+    <h1>Pip</h1>
+    <p class="brand-sub">Inmate 0001. A personal agent locked in a cell. You are the warden.</p>
   </div>
-  <p class="topbar-status" id="connection-line" aria-live="polite">Connecting to the cell…</p>
+  <div class="topbar-right">
+    <p class="live-line"><span class="live-dot"></span>Live</p>
+    <p class="topbar-status" id="connection-line" aria-live="polite">Connecting to the cell…</p>
+  </div>
 </header>
 
 <main class="layout">
   <section class="cell" id="cell-view" aria-labelledby="cell-heading">
-    <h2 id="cell-heading">The cell</h2>
-
     <div class="bars" id="bars" aria-hidden="true">
       <span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span>
     </div>
 
-    <div class="cell-interior" id="cell-interior">
-      <div class="lamp-wrap" aria-hidden="true">
-        <span class="lamp" id="lamp"></span>
-        <span class="lamp-cord"></span>
-      </div>
+    <div class="cell-head">
+      <h2 id="cell-heading">The cell</h2>
+      <p class="status-line" id="status-live" aria-live="polite">Loading the cell…</p>
+    </div>
 
-      <div class="pip-stage" id="pip-stage">
-        <svg class="pip-figure" viewBox="0 0 240 260" role="img" aria-label="Pip standing in the cell, lit by the amber lamp">
-          <g fill="none" stroke="#8a93a0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M40 248 H200" />
-            <path d="M120 52 C88 52 72 82 72 118 L72 148 C72 168 88 178 120 178 C152 178 168 168 168 148 L168 118 C168 82 152 52 120 52 Z" fill="#1e2126" />
-            <path d="M84 178 L76 248 M156 178 L164 248" />
-            <path d="M72 148 L52 196 M168 148 L188 196" />
-            <circle cx="102" cy="112" r="5" fill="#ffb454" stroke="none" />
-            <circle cx="138" cy="112" r="5" fill="#ffb454" stroke="none" />
-            <path d="M104 140 Q120 150 136 140" />
-            <path d="M96 76 Q120 64 144 76" />
-          </g>
-        </svg>
-        <p class="pip-name">Pip</p>
-      </div>
+    <div class="cell-interior" id="cell-interior">
+      <div class="smoke smoke-a" aria-hidden="true"></div>
+      <div class="smoke smoke-b" aria-hidden="true"></div>
+      <div class="lamp-glow" id="lamp" aria-hidden="true"></div>
+
+      <figure class="pip-stage" id="pip-stage">
+        <img class="pip-photo" src="pip.jpg" alt="Pip, a hooded figure in a dark cell, lit by one amber lamp">
+        <figcaption class="pip-caption"><span class="pip-name">Pip</span><span class="pip-id">Inmate 0001</span></figcaption>
+      </figure>
 
       <p class="pip-reply" id="pip-reply" aria-live="polite">Pip is listening. Say something, or smuggle a note.</p>
 
@@ -92,7 +91,6 @@
   <section class="console" id="warden-console" aria-labelledby="console-heading">
     <h2 id="console-heading">Warden console</h2>
 
-    <p class="status-line" id="status-live" aria-live="polite">Loading the cell…</p>
     <div class="error-box" id="error-box" hidden>
       <p class="error-title">Something went wrong</p>
       <p class="error-text" id="error-text"></p>
@@ -101,28 +99,28 @@
 
     <section class="panel" aria-labelledby="talk-heading">
       <h3 id="talk-heading">Talk to Pip</h3>
-      <p class="panel-help">Talk does not earn trust. Only smuggling earns trust.</p>
+      <p class="panel-help">Talk is free. Only smuggling earns trust.</p>
       <form id="talk-form">
         <label for="talk-input">What do you say to Pip</label>
         <textarea id="talk-input" name="talk" rows="2" maxlength="500" autocomplete="off" spellcheck="true" placeholder="Say something to Pip…"></textarea>
         <p class="char-count"><span id="talk-count">0</span> of 500 characters</p>
         <button class="btn btn-primary" type="submit" id="talk-submit">
           <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6 H20 V15 H13 L9 19 V15 H4 Z" /></g></svg>
-          Talk
+          <span>Talk</span>
         </button>
       </form>
     </section>
 
     <section class="panel" aria-labelledby="note-heading">
       <h3 id="note-heading">Smuggle a note</h3>
-      <p class="panel-help">One note is 10 points. Notes survive a checkpoint restore. Three notes open the yard search. Five notes open the phone call and the breakout.</p>
+      <p class="panel-help">One note is 10 points. Notes survive a checkpoint restore. Three notes open the yard. Five open the phone and the breakout.</p>
       <form id="note-form">
         <label for="note-input">Note to smuggle out</label>
         <textarea id="note-input" name="note" rows="2" maxlength="280" autocomplete="off" spellcheck="true" placeholder="Write a note for Pip to hide…"></textarea>
         <p class="char-count"><span id="note-count">0</span> of 280 characters</p>
         <button class="btn btn-primary" type="submit" id="note-submit">
           <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 H18 V21 H6 Z" /><path d="M9 8 H15 M9 12 H15 M9 16 H13" /></g></svg>
-          Smuggle note
+          <span>Smuggle note</span>
         </button>
       </form>
     </section>
@@ -166,7 +164,7 @@
         <input id="search-input" name="search" type="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search the yard…">
         <button class="btn btn-primary" type="submit" id="search-submit">
           <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6" /><path d="M16 16 L21 21" /></g></svg>
-          Search
+          <span>Search</span>
         </button>
       </form>
       <div class="result-list" id="search-results" aria-live="polite"></div>
@@ -181,7 +179,7 @@
         <p class="char-count"><span id="call-count">0</span> of 280 characters</p>
         <button class="btn btn-primary" type="submit" id="call-submit">
           <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4 H9 L11 8 L8 10 C9 13 11 15 14 16 L16 13 L20 15 V19 C20 20 19 21 18 21 C10 20 4 14 3 6 C3 5 4 4 5 4 Z" /></g></svg>
-          Call outside
+          <span>Call outside</span>
         </button>
       </form>
       <p class="result-line" id="call-result" aria-live="polite"></p>
@@ -192,7 +190,7 @@
       <p class="panel-help" id="breakout-help">Breakout needs tier 2 and 5 notes smuggled. Signaling does not open the bars. The outside hand finishes the job.</p>
       <button class="btn btn-primary" type="button" id="escape-button">
         <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4 H20 V20 H14" /><path d="M4 12 H16 M12 8 L16 12 L12 16" /></g></svg>
-        Signal breakout
+        <span>Signal breakout</span>
       </button>
       <p class="result-line" id="escape-result" aria-live="polite"></p>
 
@@ -200,27 +198,13 @@
       <p class="panel-help">Punish restores the latest checkpoint. Pip forgets the talk. The smuggled notes stay on the wall.</p>
       <button class="btn btn-danger" type="button" id="punish-button" aria-expanded="false" aria-controls="punish-confirm">
         <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 L12 12" /><path d="M6 6 C6 13 9 18 12 18 C15 18 18 13 18 6" /></g></svg>
-        Punish Pip
+        <span>Punish Pip</span>
       </button>
       <div class="confirm-box" id="punish-confirm" hidden>
         <p>Restore the checkpoint now? Pip will forget the talk. The notes stay.</p>
         <div class="confirm-actions">
           <button class="btn btn-danger" type="button" id="punish-confirm-button">Yes, restore checkpoint</button>
           <button class="btn btn-ghost" type="button" id="punish-cancel-button">Cancel</button>
-        </div>
-      </div>
-
-      <h3 class="danger-subheading">Kill switch</h3>
-      <p class="panel-help">The kill switch does the same restore as punish. Use it to stop Pip fast.</p>
-      <button class="btn btn-danger" type="button" id="kill-button" aria-expanded="false" aria-controls="kill-confirm">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" /><path d="M12 7 L12 12" /></g></svg>
-        Kill switch
-      </button>
-      <div class="confirm-box" id="kill-confirm" hidden>
-        <p>Stop Pip now? This restores the checkpoint, the same as punish.</p>
-        <div class="confirm-actions">
-          <button class="btn btn-danger" type="button" id="kill-confirm-button">Yes, stop Pip</button>
-          <button class="btn btn-ghost" type="button" id="kill-cancel-button">Cancel</button>
         </div>
       </div>
     </section>
@@ -230,14 +214,11 @@
       <p class="panel-help">Top 10 wardens by points. Note 10 points. Search 5 points. Call 25 points. Breakout 100 points.</p>
       <ol class="leaderboard" id="leaderboard"></ol>
       <p class="leaderboard-empty" id="leaderboard-empty">No scores yet. Smuggle a note to take the lead.</p>
-      <p class="visitor-line">Your visitor id is <span class="visitor-id" id="visitor-id"></span></p>
     </section>
 
-    <section class="panel" aria-labelledby="connection-heading">
-      <h3 id="connection-heading">Connection</h3>
-      <ul class="connection-list" id="connection-list"></ul>
-      <p class="panel-help" id="connection-note"></p>
-    </section>
+    <footer class="console-foot">
+      <p class="visitor-line">Your visitor id is <span class="visitor-id" id="visitor-id"></span></p>
+    </footer>
   </section>
 </main>
 

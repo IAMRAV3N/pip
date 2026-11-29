@@ -72,6 +72,23 @@
     if (els.errorBox) { els.errorBox.hidden = true; }
   }
 
+  var replyTimer = null;
+  function setReply(text) {
+    if (!els.pipReply) { return; }
+    if (replyTimer) { window.clearInterval(replyTimer); replyTimer = null; }
+    if (reducedMotion || !text || text.length < 2) {
+      els.pipReply.textContent = text;
+      return;
+    }
+    var i = 0;
+    els.pipReply.textContent = "";
+    replyTimer = window.setInterval(function () {
+      i += 2;
+      els.pipReply.textContent = text.slice(0, i);
+      if (i >= text.length) { window.clearInterval(replyTimer); replyTimer = null; }
+    }, 18);
+  }
+
   function setBusy(button, busy, label) {
     if (!button) { return; }
     button.disabled = busy;
@@ -369,15 +386,15 @@
         return;
       }
       clearError();
-      if (els.pipReply) { els.pipReply.textContent = "Pip is thinking…"; }
+      setReply("Pip is thinking…");
       post("/api/talk", { text: text }, $("talk-submit")).then(function (result) {
         if (!result.ok) {
           var info = errorForStatus(result.status, result.body, "Pip did not answer.");
           showError(info.problem, info.fix);
-          if (els.pipReply) { els.pipReply.textContent = "Pip is listening. Say something, or smuggle a note."; }
+          setReply("Pip is listening. Say something, or smuggle a note.");
           return;
         }
-        if (els.pipReply) { els.pipReply.textContent = result.body.reply || "Pip heard you."; }
+        setReply(result.body.reply || "Pip heard you.");
         input.value = "";
         var c = $("talk-count"); if (c) { c.textContent = "0"; }
         loadState();
@@ -552,7 +569,7 @@
         if (state) { renderState(state); }
         loadNotes();
         if (els.statusLive) { els.statusLive.textContent = "Checkpoint restored. Pip forgot the talk. The notes stayed."; }
-        if (els.pipReply) { els.pipReply.textContent = "Wait. What were we talking about?"; }
+        setReply("Wait. What were we talking about?");
       });
     });
   }
