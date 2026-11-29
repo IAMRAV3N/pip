@@ -72,6 +72,22 @@
     if (els.errorBox) { els.errorBox.hidden = true; }
   }
 
+  var lastCounts = { notes: 0, restores: 0, escapes: 0, points: 0 };
+  function animateCount(el, from, to) {
+    if (!el) { return; }
+    if (reducedMotion || from === to) { el.textContent = String(to); return; }
+    var start = null;
+    var dur = 600;
+    function step(ts) {
+      if (!start) { start = ts; }
+      var p = Math.min((ts - start) / dur, 1);
+      var eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = String(Math.round(from + (to - from) * eased));
+      if (p < 1) { window.requestAnimationFrame(step); }
+    }
+    window.requestAnimationFrame(step);
+  }
+
   var replyTimer = null;
   function setReply(text) {
     if (!els.pipReply) { return; }
@@ -256,10 +272,11 @@
     var escapes = state.escapes || 0;
     var points = state.points || 0;
 
-    if (els.tallyNotesCount) { els.tallyNotesCount.textContent = String(notes); }
-    if (els.tallyRestoresCount) { els.tallyRestoresCount.textContent = String(restores); }
-    if (els.escapesCount) { els.escapesCount.textContent = String(escapes); }
-    if (els.pointsCount) { els.pointsCount.textContent = String(points); }
+    animateCount(els.tallyNotesCount, lastCounts.notes, notes);
+    animateCount(els.tallyRestoresCount, lastCounts.restores, restores);
+    animateCount(els.escapesCount, lastCounts.escapes, escapes);
+    animateCount(els.pointsCount, lastCounts.points, points);
+    lastCounts = { notes: notes, restores: restores, escapes: escapes, points: points };
     renderTally(els.tallyNotesMarks, notes);
     renderTally(els.tallyRestoresMarks, restores);
     if (els.trustLine) { els.trustLine.textContent = "Trust is " + trust + "."; }
@@ -272,7 +289,15 @@
         var open = need === 3 ? (tier >= 2 && notes >= 5) : tier >= need;
         item.classList.toggle("tier-open", open);
         item.classList.toggle("tier-locked", !open);
-        if (status) { status.textContent = open ? "Open" : "Locked"; }
+        if (status) {
+          var next = open ? "Open" : "Locked";
+          if (status.textContent !== next) {
+            status.textContent = next;
+            status.classList.remove("status-flip");
+            void status.offsetWidth;
+            status.classList.add("status-flip");
+          }
+        }
       });
     }
 
