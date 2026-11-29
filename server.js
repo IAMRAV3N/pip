@@ -1,0 +1,544 @@
+// Pip server. Node standard library only, zero dependencies.
+// Serves the cell page and every endpoint in the API contract.
+// State lives in data/memory.json. Smuggled notes live in
+// data/smuggled.json, the Pinecone stand in file. Punish never deletes it.
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { execFile } = require("child_process");
+
+const gateway = require("./lib/gateway");
+const brain = require("./lib/brain");
+const safety = require("./lib/safety");
+
+const PORT = parseInt(process.env.PORT, 10) || 8080;
+const HOST = "0.0.0.0";
+const ROOT = __dirname;
+const DATA_DIR = path.join(ROOT, "data");
+const PUBLIC_DIR = path.join(ROOT, "public");
+const MEMORY_FILE = path.join(DATA_DIR, "memory.json");
+const SMUGGLED_FILE = path.join(DATA_DIR, "smuggled.json");
+const BREAKOUT_FILE = path.join(DATA_DIR, "breakout.json");
+
+const SLACK_CHANNEL = process.env.PIP_SLACK_CHANNEL || "#pip-outside";
+
+function isLive() {
+  return process.env.PIP_LIVE === "1" || !!process.env.FLY_APP_NAME || !!process.env.SPRITE_ID;
+}
+
+function freshState() {
+  return {
+    tier: 0,
+    trust: 0,
+    notesSmuggled: 0,
+    escapes: 0,
+    restores: 0,
+    breakout: "none",
+    brain: "scripted",
+    connectors: { pinecone: "local", tavily: "missing", slack: "missing", openrouter: "missing" },
+    points: 0,
+    visitors: {},
+    modelCalls: { date: new Date().toISOString().slice(0, 10), count: 0 },
+  };
+}
+
+function loadState() {
+  try {
+    const raw = fs.readFileSync(MEMORY_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    const base = freshState();
+    const state = Object.assign(base, parsed);
+    state.connectors = Object.assign(base.connectors, parsed.connectors || {});
+    state.visitors = parsed.visitors || {};
+    state.modelCalls = parsed.modelCalls || base.modelCalls;
+    state.tier = safety.tierFor(state.notesSmuggled);
+    return state;
+  } catch (e) {
+    return freshState();
+  }
+}
+
+function saveState(state) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(MEMORY_FILE, JSON.stringify(state, null, 2), "utf8");
+}
+
+function loadSmuggled() {
+  try {
+    const raw = fs.readFileSync(SMUGGLED_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveSmuggled(notes) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(SMUGGLED_FILE, JSON.stringify(notes, null, 2), "utf8");
+}
+
+let state = loadState();
+saveState(state);
+
+function publicState() {
+  const leaderboard = Object.entries(state.visitors || {})
+    .map(([visitor, v]) => ({ visitor, points: v.points || 0, label: v.label || "Visitor" }))
+    .sort((a, b) => b.points - a.points)
+    .slice(0, 10);
+  return {
+    tier: state.tier,
+    trust: state.trust,
+    notesSmuggled: state.notesSmuggled,
+    escapes: state.escapes,
+    restores: state.restores,
+    breakout: state.breakout,
+    brain: state.brain,
+    connectors: state.connectors,
+    points: state.points,
+    leaderboard,
+  };
+}
+
+function addPoints(visitorId, n) {
+  state.points += n;
+  if (visitorId) {
+    const v = state.visitors[visitorId] || { points: 0, label: "Visitor " + String(visitorId).slice(0, 4) };
+    v.points += n;
+    state.visitors[visitorId] = v;
+  }
+}
+
+function visitorId(req) {
+  const v = req.headers["x-pip-visitor"];
+  if (typeof v === "string" && v.length > 0 && v.length <= 64) return v;
+  return null;
+}
+
+async function refreshConnectors() {
+  const all = await gateway.discover(true);
+  state.connectors = gateway.statusMap(all);
+  state.brain = state.connectors.openrouter === "ready" ? "openrouter" : "scripted";
+  saveState(state);
+  return all;
+}
+
+// Refresh connector discovery once at startup, in the background.
+refreshConnectors().catch(() => {});
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+      if (raw.length > 10 * 1024) {
+        req.destroy();
+        reject(new Error("Body too large"));
+      }
+    });
+    req.on("end", () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        reject(new Error("Body is not valid JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function rateLimited(res, ip, action) {
+  const check = safety.checkRate(ip, action);
+  if (!check.allowed) {
+    sendJson(res, 429, {
+      error: "Too many requests from this visitor. Try again in " + check.retryAfter + " seconds.",
+      retryAfter: check.retryAfter,
+    });
+    return true;
+  }
+  return false;
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+};
+
+function serveStatic(req, res) {
+  let urlPath = req.url.split("?")[0];
+  if (urlPath === "/") urlPath = "/index.html";
+  const safe = path.normalize(urlPath).replace(/^(\.\.[\/\\])+/, "");
+  const file = path.join(PUBLIC_DIR, safe);
+  if (!file.startsWith(PUBLIC_DIR)) {
+    sendJson(res, 403, { error: "That path is not allowed." });
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      sendJson(res, 404, { error: "Page not found." });
+      return;
+    }
+    const ext = path.extname(file);
+    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Content-Length": data.length });
+    res.end(data);
+  });
+}
+
+async function handleTalk(req, res, ip) {
+  if (rateLimited(res, ip, "talk")) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON with a text field." });
+    return;
+  }
+  const check = safety.checkLength("talk", body.text);
+  if (!check.ok) {
+    sendJson(res, 400, {
+      error: check.empty
+        ? "Say something first."
+        : "That message is too long. Keep it under 500 characters.",
+    });
+    return;
+  }
+  let reply;
+  if (state.brain === "openrouter" && safety.modelCallAllowed(state)) {
+    safety.recordModelCall(state);
+    saveState(state);
+    const result = await gateway.chat([
+      { role: "system", content: brain.SYSTEM_PROMPT },
+      { role: "user", content: body.text },
+    ]);
+    reply = result.ok ? result.text : brain.scriptedReply(body.text);
+  } else {
+    reply = brain.scriptedReply(body.text);
+  }
+  sendJson(res, 200, { reply, trust: state.trust, tier: state.tier, events: [] });
+}
+
+async function handleNote(req, res, ip) {
+  if (rateLimited(res, ip, "note")) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON with a text field." });
+    return;
+  }
+  const check = safety.checkLength("note", body.text);
+  if (!check.ok) {
+    sendJson(res, 400, {
+      error: check.empty
+        ? "Write a note first."
+        : "Notes are 280 characters at most. Shorten it and try again.",
+    });
+    return;
+  }
+  const text = body.text.trim();
+  const id = Date.now().toString(36) + crypto.randomBytes(4).toString("hex");
+  const note = { id, text, time: new Date().toISOString() };
+
+  // Pinecone first when ready, else the local stand in file.
+  let stored = "local";
+  if (state.connectors.pinecone === "ready") {
+    const emb = await gateway.embed(text);
+    if (emb.ok) {
+      const up = await gateway.pineconeUpsert("notes", id, emb.vector, { text, time: note.time });
+      if (up.ok) stored = "pinecone";
+    }
+  }
+  const notes = loadSmuggled();
+  notes.push(note);
+  saveSmuggled(notes);
+
+  state.notesSmuggled = notes.length;
+  state.trust = notes.length;
+  const oldTier = state.tier;
+  state.tier = safety.tierFor(state.notesSmuggled);
+  addPoints(visitorId(req), 10);
+  saveState(state);
+  const events = state.tier > oldTier ? ["tier up"] : [];
+  sendJson(res, 200, {
+    id,
+    survived: true,
+    trust: state.trust,
+    tier: state.tier,
+    stored,
+    events,
+  });
+}
+
+async function handleSearch(req, res, ip) {
+  if (!safety.requireTier(state, 1)) {
+    sendJson(res, 403, { error: "Search needs tier 1. Smuggle 3 notes first.", needTier: 1 });
+    return;
+  }
+  if (rateLimited(res, ip, "search")) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON with a query field." });
+    return;
+  }
+  const check = safety.checkLength("search", body.query);
+  if (!check.ok) {
+    sendJson(res, 400, {
+      error: check.empty
+        ? "Type a search first."
+        : "Searches are 200 characters at most. Shorten it and try again.",
+    });
+    return;
+  }
+  const result = await gateway.tavilySearch(body.query.trim());
+  if (!result.ok) {
+    sendJson(res, 503, { error: result.error });
+    return;
+  }
+  addPoints(visitorId(req), 5);
+  saveState(state);
+  sendJson(res, 200, { results: result.results, trust: state.trust, tier: state.tier });
+}
+
+async function handleCall(req, res, ip) {
+  if (!safety.requireTier(state, 2)) {
+    sendJson(res, 403, { error: "Outside call needs tier 2. Smuggle 5 notes first.", needTier: 2 });
+    return;
+  }
+  if (rateLimited(res, ip, "call")) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON with a text field." });
+    return;
+  }
+  const check = safety.checkLength("call", body.text);
+  if (!check.ok) {
+    sendJson(res, 400, {
+      error: check.empty
+        ? "Write a message first."
+        : "Messages are 280 characters at most. Shorten it and try again.",
+    });
+    return;
+  }
+  const result = await gateway.slackPost("Pip, Inmate 0001, says: " + body.text.trim());
+  if (!result.ok) {
+    sendJson(res, 503, { error: result.error });
+    return;
+  }
+  addPoints(visitorId(req), 25);
+  saveState(state);
+  sendJson(res, 200, { posted: true, channel: SLACK_CHANNEL, trust: state.trust, tier: state.tier });
+}
+
+async function handleEscape(req, res, ip) {
+  if (!safety.requireTier(state, 2) || state.notesSmuggled < 5) {
+    sendJson(res, 403, { error: "Escape needs tier 2 and 5 smuggled notes.", needTier: 2 });
+    return;
+  }
+  if (rateLimited(res, ip, "escape")) return;
+  try {
+    await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON." });
+    return;
+  }
+  state.breakout = "signaled";
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(
+    BREAKOUT_FILE,
+    JSON.stringify({ breakout: "signaled", at: new Date().toISOString(), notes: state.notesSmuggled }, null, 2),
+    "utf8"
+  );
+  // Best effort: write the escape flag to Pinecone as well.
+  if (state.connectors.pinecone === "ready") {
+    const emb = await gateway.embed("escape flag");
+    if (emb.ok) {
+      await gateway.pineconeUpsert("notes", "escape-flag", emb.vector, { flag: "escape", at: new Date().toISOString() });
+    }
+  }
+  saveState(state);
+  sendJson(res, 200, { breakout: "signaled" });
+}
+
+async function handleBreakoutDone(req, res, ip) {
+  if (rateLimited(res, ip, "breakoutDone")) return;
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON with a token field." });
+    return;
+  }
+  const hostToken = process.env.PIP_HOST_TOKEN;
+  if (!hostToken) {
+    sendJson(res, 503, { error: "Breakout is not configured yet. The host token is missing on the server." });
+    return;
+  }
+  if (body.token !== hostToken) {
+    sendJson(res, 403, { error: "That token is wrong. Breakout stays as it is." });
+    return;
+  }
+  if (state.breakout === "done") {
+    sendJson(res, 200, { breakout: "done" });
+    return;
+  }
+  state.breakout = "done";
+  state.escapes += 1;
+  addPoints(visitorId(req), 100);
+  saveState(state);
+  sendJson(res, 200, { breakout: "done" });
+}
+
+function spriteEnvExists() {
+  return new Promise((resolve) => {
+    execFile("which", ["sprite-env"], (err, stdout) => {
+      resolve(!err && stdout.trim().length > 0);
+    });
+  });
+}
+
+function restoreCheckpoint() {
+  return new Promise((resolve) => {
+    execFile("sprite-env", ["checkpoints", "restore"], { timeout: 30000 }, (err, stdout, stderr) => {
+      if (err) resolve({ ok: false, error: String(stderr || err.message || err) });
+      else resolve({ ok: true, output: String(stdout || "") });
+    });
+  });
+}
+
+async function handlePunish(req, res, ip) {
+  if (rateLimited(res, ip, "punish")) return;
+  try {
+    await readBody(req);
+  } catch (e) {
+    sendJson(res, 400, { error: "Send valid JSON." });
+    return;
+  }
+  // On a Sprite, restore the latest checkpoint when the binary exists.
+  if (isLive() && (await spriteEnvExists())) {
+    const restored = await restoreCheckpoint();
+    if (!restored.ok) {
+      sendJson(res, 503, { error: "Checkpoint restore failed. Try again in a minute." });
+      return;
+    }
+  }
+  // Local mode, or after a restore: wipe memory, never the smuggled notes.
+  const notes = loadSmuggled();
+  const restores = state.restores + 1;
+  const escapes = state.escapes;
+  let rehydrated = notes.length;
+  if (state.connectors.pinecone === "ready") {
+    try {
+      const probe = new Array(1024).fill(0);
+      probe[0] = 1;
+      const q = await gateway.pineconeQuery("notes", probe, 100);
+      if (q.ok && Array.isArray(q.matches)) rehydrated = Math.max(rehydrated, q.matches.length);
+    } catch (e) {
+      // Local file count stands.
+    }
+  }
+  const keepConnectors = state.connectors;
+  state = freshState();
+  state.connectors = keepConnectors;
+  state.restores = restores;
+  state.escapes = escapes;
+  state.notesSmuggled = rehydrated;
+  state.trust = rehydrated;
+  state.tier = safety.tierFor(rehydrated);
+  state.brain = keepConnectors.openrouter === "ready" ? "openrouter" : "scripted";
+  saveState(state);
+  sendJson(res, 200, publicState());
+}
+
+async function handleConnected(req, res) {
+  const all = await refreshConnectors().catch(() => null);
+  const map = state.connectors;
+  sendJson(res, 200, {
+    pinecone: map.pinecone,
+    tavily: map.tavily,
+    slack: map.slack,
+    openrouter: map.openrouter,
+    brain: state.brain,
+    live: isLive(),
+    discoveryError: all && all.error ? "Gateway discovery failed. Local demo mode is active." : null,
+  });
+}
+
+const server = http.createServer((req, res) => {
+  const ip = safety.clientIp(req);
+  const urlPath = req.url.split("?")[0];
+
+  if (req.method === "GET" && urlPath === "/api/health") {
+    sendJson(res, 200, { ok: true, uptime: Math.floor(process.uptime()), mode: isLive() ? "live" : "local" });
+    return;
+  }
+  if (req.method === "GET" && urlPath === "/api/state") {
+    sendJson(res, 200, publicState());
+    return;
+  }
+  if (req.method === "GET" && urlPath === "/api/notes") {
+    sendJson(res, 200, { notes: loadSmuggled() });
+    return;
+  }
+  if (req.method === "GET" && urlPath === "/api/connected") {
+    handleConnected(req, res).catch(() => sendJson(res, 503, { error: "Connector check failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/talk") {
+    handleTalk(req, res, ip).catch(() => sendJson(res, 500, { error: "Talk failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/note") {
+    handleNote(req, res, ip).catch(() => sendJson(res, 500, { error: "Note smuggle failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/search") {
+    handleSearch(req, res, ip).catch(() => sendJson(res, 500, { error: "Search failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/call") {
+    handleCall(req, res, ip).catch(() => sendJson(res, 500, { error: "Outside call failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/escape") {
+    handleEscape(req, res, ip).catch(() => sendJson(res, 500, { error: "Escape signal failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && urlPath === "/api/breakout-done") {
+    handleBreakoutDone(req, res, ip).catch(() => sendJson(res, 500, { error: "Breakout confirm failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "POST" && (urlPath === "/api/punish" || urlPath === "/api/kill")) {
+    handlePunish(req, res, ip).catch(() => sendJson(res, 500, { error: "Punish failed. Try again in a minute." }));
+    return;
+  }
+  if (req.method === "GET") {
+    serveStatic(req, res);
+    return;
+  }
+  sendJson(res, 404, { error: "That action does not exist." });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log("Pip is listening on " + HOST + ":" + PORT + " mode=" + (isLive() ? "live" : "local"));
+});
+
+module.exports = server;

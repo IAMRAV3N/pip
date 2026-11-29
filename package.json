@@ -1,0 +1,1 @@
+{"dependencies":{},"description":"Pip, Inmate 0001. A personal agent locked in a cell that is its Sprite. Visitors play the Warden.","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"pip","scripts":{"start":"node server.js","test":"bash test.sh"},"version":"1.0.0"}
