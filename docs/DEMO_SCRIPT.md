@@ -42,3 +42,8 @@ On screen: the leaderboard, Pip free, the Hacksgiving badge.
 
 - Record against the live Sprite URL once deployed. If the account is not ready, record against the local demo and label it local demo in the first frame. Never present local footage as the live Sprite.
 - Keep the video under 90 seconds. No music over the voiceover. One voice only.
+- Open on the live cell already loaded. No title card. First frame: the cell, with the hero line "PIP IS IN PRISON. YOU ARE THE WARDEN." and the live URL underneath.
+- Film the checkpoint restore as one uncut take, with an on-screen "UNCUT, CHECKPOINT RESTORE" label. The uncut wipe is the proof.
+- One loop only: smuggle a note, survive the wipe, earn the yard at 3, earn the phone at 5, break out. Burn in one short caption per beat so the video works muted.
+- Hold the live URL on the final frame for 3 seconds.
+- The video earns bonus points but does not affect the score. The live page, the code link, and the description are what is scored. Sell the live page, never replace it.
