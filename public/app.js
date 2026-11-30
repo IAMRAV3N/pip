@@ -694,6 +694,21 @@
       .catch(function () { /* keep the empty wall state, state polling already reports the count */ });
   }
 
+  // One place owns the note-count change: when the count drops to 0, keep
+  // the IDs this visitor saw so the restore can be proven with same IDs.
+  // Both the state poll and the punish action funnel through here, so the
+  // snapshot cannot be lost between a punish and the next poll.
+  function syncNoteCount(count) {
+    if (count !== lastNotesCount) {
+      if (count === 0 && lastNoteIds.length > 0) {
+        preWipeIds = lastNoteIds.slice();
+        sameIdReceipt = "";
+      }
+      lastNotesCount = count;
+      loadNotes();
+    }
+  }
+
   function loadState() {
     return fetch("/api/state", { headers: { "x-pip-visitor": visitorId } })
       .then(function (response) { return readJson(response).then(function (body) { return { status: response.status, ok: response.ok, body: body }; }); })
@@ -706,14 +721,7 @@
         renderState(result.body);
         // The wall stays in sync: if the note count moved (a restore
         // brought notes back, or another visitor smuggled one), reload it.
-        if (result.body.notesSmuggled !== lastNotesCount) {
-          if (result.body.notesSmuggled === 0 && lastNoteIds.length > 0) {
-            preWipeIds = lastNoteIds.slice();
-            sameIdReceipt = "";
-          }
-          lastNotesCount = result.body.notesSmuggled;
-          loadNotes();
-        }
+        syncNoteCount(result.body.notesSmuggled);
         return result.body;
       })
       .catch(function () {
@@ -951,8 +959,7 @@
             return;
           }
           var state = result.body && result.body.tier != null ? result.body : null;
-          if (state) { renderState(state); }
-          loadNotes();
+          if (state) { renderState(state); syncNoteCount(state.notesSmuggled || 0); }
           if (els.statusLive) { els.statusLive.textContent = "Checkpoint restored. Pip forgot the talk. The notes stayed."; }
           setReply("Wait. What were we talking about?");
           window.setTimeout(function () { document.body.classList.remove("cinematic"); }, 1800);
