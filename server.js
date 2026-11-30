@@ -238,7 +238,7 @@ refreshConnectors()
       const raw = fs.readFileSync(PENDING_RESTORE_FILE, "utf8");
       const pending = JSON.parse(raw);
       fs.unlinkSync(PENDING_RESTORE_FILE);
-      const restored = loadSmuggled().length;
+      const restored = loadSmuggled().filter((n) => n.author !== "pip").length;
       logEvent("notes restored", restored + " of " + (pending.notesBefore || 0));
     } catch (e) {
       // No pending restore. Nothing to record.
