@@ -3,9 +3,9 @@
 
   var VISITOR_KEY = "pip-visitor-id";
   var POLL_MS = 5000;
-  // Set once pip-free has a public service. Empty until then: the line
-  // simply stays hidden and nothing else changes.
-  var PIP_FREE_URL = "";
+  // The pip-free public URL, set once its service is exposed. Empty until
+  // then: the free line simply stays hidden and nothing else changes.
+  var PIP_FREE_URL = "https://pip-free-b66ad.sprites.app";
 
   function getVisitorId() {
     var id = null;

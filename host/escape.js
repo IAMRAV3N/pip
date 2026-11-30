@@ -207,8 +207,7 @@ async function main() {
   } catch (e) {
     fail("freeserver", String(e.message || e));
   }
-  // Create the service if it is new, expose it if it is not yet public.
-  // Both steps tolerate an already existing service.
+  // Create the service if it is new. Tolerates an already existing service.
   try {
     await run(
       "sprite",
@@ -219,15 +218,18 @@ async function main() {
   } catch (e) {
     log("freeservice", "Service create did not finish cleanly, continuing: " + String(e.message || e));
   }
+  // Make the free Sprite's URL public, so any visitor's browser can reach
+  // /free. sprite-env has no expose subcommand; the sprite URL setting is
+  // the way. Tolerate failure: the breakout still stands without it.
   try {
-    const exposeOut = await run(
+    const urlOut = await run(
       "sprite",
-      ["exec", "-o", SPRITES_ORG, "-s", FREE_SPRITE, "--", "sprite-env", "services", "expose", "free", "--public"],
-      "freeexpose"
+      ["url", "update", "--auth", "public", "-o", SPRITES_ORG, "-s", FREE_SPRITE],
+      "freeurl"
     );
-    log("freeexpose", "Free service exposed: " + String(exposeOut).trim().split("\n").join(" "));
+    log("freeurl", "pip-free URL is public: " + String(urlOut).trim().split("\n").join(" "));
   } catch (e) {
-    log("freeexpose", "Expose did not finish cleanly, continuing: " + String(e.message || e));
+    log("freeurl", "Could not make the pip-free URL public: " + String(e.message || e));
   }
   try {
     const info = await run("sprite", ["info", "-o", SPRITES_ORG, "-s", FREE_SPRITE], "freeinfo");
