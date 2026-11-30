@@ -33,6 +33,15 @@
   var staggerNotes = false;
   var lastNotesCount = -1;
   var freeChecked = false;
+  var lastNoteIds = [];
+  var preWipeIds = null;
+  var sameIdReceipt = "";
+  var escapeTimer = null;
+  var escapeStart = null;
+  var freePollTimer = null;
+  var cellBornAt = null;
+  var watcherShown = false;
+  var idleTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -107,6 +116,45 @@
     }, { passive: true });
     update();
   })();
+
+  /* Warden Cam: the clock runs from the cell's real birth, the feed glitches
+     on a random 35 to 50 second timer, and after 30 seconds idle Pip tells
+     the visitor he is being watched back. Once per visit. */
+  function formatClock(ms) {
+    if (!ms || ms < 0) { return "00:00:00"; }
+    var s = Math.floor(ms / 1000);
+    var hh = String(Math.floor(s / 3600)).padStart(2, "0");
+    var mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+    var ss = String(s % 60).padStart(2, "0");
+    return hh + ":" + mm + ":" + ss;
+  }
+  setInterval(function () {
+    var clock = $("cam-clock");
+    if (clock && cellBornAt) { clock.textContent = formatClock(Date.now() - new Date(cellBornAt).getTime()); }
+  }, 1000);
+  function scheduleGlitch() {
+    setTimeout(function () {
+      if (els.pipStage && !reducedMotion) {
+        els.pipStage.classList.add("cam-glitch");
+        setTimeout(function () { els.pipStage.classList.remove("cam-glitch"); }, 600);
+      }
+      scheduleGlitch();
+    }, 35000 + Math.random() * 15000);
+  }
+  scheduleGlitch();
+  function resetIdleWatcher() {
+    if (watcherShown) { return; }
+    if (idleTimer) { clearTimeout(idleTimer); }
+    idleTimer = setTimeout(function () {
+      if (els.pipReply && !watcherShown) {
+        watcherShown = true;
+        els.pipReply.textContent = "You keep watching. I keep watching back.";
+      }
+    }, 30000);
+  }
+  document.addEventListener("pointerdown", resetIdleWatcher);
+  document.addEventListener("keydown", resetIdleWatcher);
+  resetIdleWatcher();
 
   function showError(problem, fix) {
     if (!els.errorBox) { return; }
@@ -212,11 +260,22 @@
       return;
     }
     if (els.noteWallEmpty) { els.noteWallEmpty.hidden = true; }
+    // Pip's own notes pin to the top of the wall.
+    notes = notes.slice().sort(function (a, b) {
+      return (a.author === "pip" ? 0 : 1) - (b.author === "pip" ? 0 : 1);
+    });
     notes.forEach(function (note, index) {
       var text = note.text || note.note || "";
       var time = note.time || note.createdAt || note.created_at || note.at || "";
       var li = document.createElement("li");
       li.className = "note";
+      if (note.author === "pip") {
+        li.classList.add("note-pip");
+        var who = document.createElement("span");
+        who.className = "note-author";
+        who.textContent = "Pip wrote this";
+        li.appendChild(who);
+      }
       if (staggerNotes && !reducedMotion) {
         li.style.animationDelay = (Math.min(index, 3) * 60) + "ms";
       }
@@ -301,7 +360,7 @@
         if (restored == null) {
           els.evidenceLine.textContent = "Last wipe: notes " + wiped + " to 0. The notes are coming back.";
         } else {
-          els.evidenceLine.textContent = "Last wipe: notes " + wiped + " to 0, restored " + restored + " of " + wiped + ".";
+          els.evidenceLine.textContent = "Last wipe: notes " + wiped + " to 0, restored " + restored + " of " + wiped + "." + (sameIdReceipt ? " " + sameIdReceipt : "");
         }
       }
     }
@@ -385,6 +444,45 @@
       .catch(function () { /* the free Sprite is not answering yet */ });
   }
 
+  /* Breakout countdown: once the breakout is signaled, the escape is a beat
+     you can watch, not a silent status flip. A live elapsed timer runs in
+     the escape line and /free is polled every 2 seconds until pip-free
+     answers. */
+  function stopEscapeCountdown() {
+    if (escapeTimer) { clearInterval(escapeTimer); escapeTimer = null; }
+  }
+  function startEscapeCountdown() {
+    if (escapeTimer) { return; }
+    escapeStart = Date.now();
+    if (els.escapeResult) { els.escapeResult.textContent = "Escaping… 00:00"; }
+    escapeTimer = setInterval(function () {
+      var s = Math.floor((Date.now() - escapeStart) / 1000);
+      var mm = String(Math.floor(s / 60)).padStart(2, "0");
+      var ss = String(s % 60).padStart(2, "0");
+      if (els.escapeResult) { els.escapeResult.textContent = "Escaping… " + mm + ":" + ss; }
+    }, 1000);
+  }
+  function stopFreePoll() {
+    if (freePollTimer) { clearInterval(freePollTimer); freePollTimer = null; }
+  }
+  function pollFreeOnce() {
+    if (!PIP_FREE_URL) { return; }
+    fetch(PIP_FREE_URL + "/free")
+      .then(readJson)
+      .then(function (data) {
+        if (data && data.free) {
+          if (els.escapeResult) { els.escapeResult.textContent = "Pip is free, answering from pip-free. Last heard " + formatTime(data.at) + "."; }
+          stopEscapeCountdown();
+        }
+      })
+      .catch(function () { /* pip-free is not answering yet */ });
+  }
+  function startFreePoll() {
+    if (freePollTimer || !PIP_FREE_URL) { return; }
+    pollFreeOnce();
+    freePollTimer = setInterval(pollFreeOnce, 2000);
+  }
+
   function renderLeaderboard(board) {
     if (!els.leaderboard) { return; }
     els.leaderboard.textContent = "";
@@ -466,6 +564,7 @@
 
   function renderState(state) {
     lastState = state;
+    if (state.bornAt) { cellBornAt = state.bornAt; }
     clearError();
     var tier = state.tier || 0;
     var trust = state.trust != null ? state.trust : (state.notesSmuggled || 0);
@@ -532,7 +631,14 @@
       else { els.breakoutHelp.textContent = "Breakout is open. Signal Pip and the outside hand finishes the job."; }
     }
     if (els.escapeButton) { els.escapeButton.disabled = !escapeOpen || state.breakout === "signaled" || state.breakout === "done"; }
-    if (els.escapeResult) { els.escapeResult.textContent = state.breakout === "signaled" ? "Breakout signaled. Pip is waiting for the outside hand." : ""; }
+    if (state.breakout === "signaled") {
+      startEscapeCountdown();
+      startFreePoll();
+    } else {
+      stopEscapeCountdown();
+      stopFreePoll();
+      if (els.escapeResult) { els.escapeResult.textContent = ""; }
+    }
 
     if (els.statusLive) {
       if (state.breakout === "done") { els.statusLive.textContent = "Breakout done. Pip is out. The cell is empty."; }
@@ -572,6 +678,16 @@
       .then(function (data) {
         var notes = Array.isArray(data) ? data : (data.notes || data.items || []);
         renderNotes(notes);
+        // Same-ID receipt: compare the notes that came back against the IDs
+        // seen before the wipe. A count going back up can be dismissed as a
+        // trick; identical IDs cannot.
+        var ids = notes.filter(function (n) { return n.author !== "pip"; }).map(function (n) { return n.id; }).filter(Boolean);
+        if (preWipeIds && ids.length > 0) {
+          var back = preWipeIds.filter(function (id) { return ids.indexOf(id) !== -1; }).length;
+          if (back > 0) { sameIdReceipt = back + " of " + preWipeIds.length + " notes back, same IDs."; }
+          preWipeIds = null;
+        }
+        lastNoteIds = ids;
       })
       .catch(function () { /* keep the empty wall state, state polling already reports the count */ });
   }
@@ -589,6 +705,10 @@
         // The wall stays in sync: if the note count moved (a restore
         // brought notes back, or another visitor smuggled one), reload it.
         if (result.body.notesSmuggled !== lastNotesCount) {
+          if (result.body.notesSmuggled === 0 && lastNoteIds.length > 0) {
+            preWipeIds = lastNoteIds.slice();
+            sameIdReceipt = "";
+          }
           lastNotesCount = result.body.notesSmuggled;
           loadNotes();
         }

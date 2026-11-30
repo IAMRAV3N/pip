@@ -370,7 +370,7 @@ async function handleNote(req, res, ip) {
   }
   const text = body.text.trim();
   const id = Date.now().toString(36) + crypto.randomBytes(4).toString("hex");
-  const note = { id, text, time: new Date().toISOString() };
+  const note = { id, text, time: new Date().toISOString(), author: "warden" };
 
   // Pinecone first when ready, else the local stand in file.
   let stored = "local";
@@ -385,13 +385,15 @@ async function handleNote(req, res, ip) {
   notes.push(note);
   saveSmuggled(notes);
 
-  state.notesSmuggled = notes.length;
-  state.trust = notes.length;
+  // Pip's own notes never count toward the visitor's trust or tier.
+  const wardenCount = notes.filter((n) => n.author !== "pip").length;
+  state.notesSmuggled = wardenCount;
+  state.trust = wardenCount;
   const oldTier = state.tier;
   state.tier = safety.tierFor(state.notesSmuggled);
   addPoints(visitorId(req), 10);
   saveState(state);
-  logEvent("note smuggled", "notes " + notes.length);
+  logEvent("note smuggled", "notes " + wardenCount);
   const events = state.tier > oldTier ? ["tier up"] : [];
   sendJson(res, 200, {
     id,
@@ -574,15 +576,16 @@ async function rehydrateNotesFromPinecone() {
     for (const m of q.matches) {
       if (!m || !m.id) continue;
       const meta = m.metadata || {};
-      if (meta.text) byId.set(m.id, { id: m.id, text: meta.text, time: meta.time || new Date().toISOString() });
+      if (meta.text) byId.set(m.id, { id: m.id, text: meta.text, time: meta.time || new Date().toISOString(), author: meta.author || "warden" });
     }
     const merged = Array.from(byId.values());
     saveSmuggled(merged);
-    state.notesSmuggled = merged.length;
-    state.trust = merged.length;
-    state.tier = safety.tierFor(merged.length);
+    const wardenCount = merged.filter((n) => n.author !== "pip").length;
+    state.notesSmuggled = wardenCount;
+    state.trust = wardenCount;
+    state.tier = safety.tierFor(wardenCount);
     saveState(state);
-    return merged.length;
+    return wardenCount;
   } catch (e) {
     return 0;
   }
@@ -600,6 +603,41 @@ async function handlePunish(req, res, ip) {
   const restores = state.restores + 1;
   const escapes = state.escapes;
   const notesBefore = state.notesSmuggled;
+  // Pip's last words: before the wipe, Pip writes one note of his own into
+  // Pinecone. Rehydration brings it back first and the wall pins it at the
+  // top. Punish twice and the wall gains notes the visitor never wrote.
+  // Dead man's switch: punishing Pip leaks a note to Slack. The punishment
+  // triggers the exact leak it was meant to prevent. The Pip note is awaited
+  // so it is in Pinecone before the wipe; the Slack leak is fire and forget
+  // and must never block the punish.
+  try {
+    const before = loadSmuggled();
+    const lastWarden = before.filter((n) => n.author !== "pip").pop();
+    const pipNote = {
+      id: "pip-" + restores + "-" + crypto.randomBytes(4).toString("hex"),
+      text: "Wipe " + restores + ". They took the talk. I kept the plan.",
+      time: new Date().toISOString(),
+      author: "pip",
+    };
+    if (state.connectors.pinecone === "ready") {
+      const done = gateway.embed(pipNote.text).then(async (emb) => {
+        if (emb.ok) {
+          await gateway.pineconeUpsert("notes", pipNote.id, emb.vector, { text: pipNote.text, time: pipNote.time, author: "pip" });
+        }
+      }).catch(() => {});
+      await Promise.race([done, new Promise((r) => setTimeout(r, 5000))]);
+    }
+    before.push(pipNote);
+    saveSmuggled(before);
+    if (restores >= 1 && notesBefore > 0 && lastWarden && state.connectors.slack === "ready") {
+      const leak = "Pip, Inmate 0001: you wiped me. The note got out anyway. \"" + String(lastWarden.text).slice(0, 120) + "\"";
+      gateway.slackPost(leak).then((posted) => {
+        if (posted.ok) logEvent("dead man switch", "leaked to Slack");
+      }).catch(() => {});
+    }
+  } catch (e) {
+    // The wipe stands without Pip's note or the leak.
+  }
   logEvent("checkpoint wiped", "notes " + notesBefore + " to 0");
   // Wipe the cell. The smuggled notes are gone from local memory here.
   state = freshState();
@@ -643,7 +681,7 @@ async function handlePunish(req, res, ip) {
   // Local mode: no checkpoint exists, so recover in place. The local
   // notes file is the stand in, it is never deleted.
   const notes = loadSmuggled();
-  let rehydrated = notes.length;
+  let rehydrated = notes.filter((n) => n.author !== "pip").length;
   if (state.connectors.pinecone === "ready") {
     rehydrated = Math.max(rehydrated, await rehydrateNotesFromPinecone());
   }
