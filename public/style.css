@@ -15,6 +15,12 @@
   --ui: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --focus: #ffb454;
+  --ease-signature: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --dur-quick: 150ms;
+  --dur-standard: 300ms;
+  --dur-slow: 600ms;
 }
 
 * { box-sizing: border-box; }
@@ -23,6 +29,7 @@ html {
   color-scheme: dark;
   scroll-behavior: smooth;
 }
+html, body { overflow-x: clip; }
 @media (pointer: fine) {
   html { overscroll-behavior: none; }
 }
@@ -40,6 +47,11 @@ body {
   line-height: 1.6;
   -webkit-tap-highlight-color: rgba(255, 180, 84, 0.25);
   touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  /* iOS Safari ignores background-attachment: fixed, so the aurora would
+     scroll, jump, or render zoomed while filming. Scroll it on touch. */
+  body { background-attachment: scroll; }
 }
 
 ::selection {
@@ -81,6 +93,51 @@ h3 {
   color: var(--ink);
 }
 h1 { font-size: clamp(4rem, 12vw, 7rem); color: var(--ink); }
+
+/* 3D wordmark: static CSS extrusion, lamp lit from above. The face is a
+   warm gradient, the sides step down in dark amber browns, one soft cast
+   shadow falls down and right. Static shadows are cheap; the extrusion
+   never animates. Depth is in em so it scales with the clamp size. */
+.wordmark-3d {
+  background: linear-gradient(180deg, #fff7e6 0%, #ede6d6 45%, #d8cbb0 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow:
+    0.015em 0.015em 0 #8a5a1d,
+    0.03em 0.03em 0 #7a4e18,
+    0.045em 0.045em 0 #6b4413,
+    0.06em 0.06em 0 #5c3a10,
+    0.075em 0.075em 0 #4d300c,
+    0.09em 0.09em 0 #3e2609,
+    0.105em 0.105em 0 #2f1c07,
+    0.12em 0.12em 0 #241606,
+    0.25em 0.35em 0.6em rgba(0, 0, 0, 0.55);
+  padding-bottom: 0.12em;
+}
+@supports not ((-webkit-background-clip: text) or (background-clip: text)) {
+  .wordmark-3d {
+    background: none;
+    color: var(--ink);
+    -webkit-text-fill-color: var(--ink);
+  }
+}
+/* Lighter version of the same treatment for the small caption under the photo. */
+.pip-name.wordmark-3d {
+  text-shadow:
+    0.02em 0.02em 0 #6b4413,
+    0.04em 0.04em 0 #4d300c,
+    0.06em 0.06em 0 #2f1c07,
+    0.1em 0.14em 0.3em rgba(0, 0, 0, 0.55);
+}
+/* Slow idle sway on the brand block, synced to the lamp and photo breathe.
+   Subtle: under one degree. Never on the h1 itself, the tilt would fight it. */
+.brand { animation: brand-sway 7s ease-in-out infinite; }
+@keyframes brand-sway {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(0.75deg); }
+}
 h2 { font-size: clamp(1.75rem, 4vw, 2.5rem); color: var(--ink); }
 
 p { margin: 0; overflow-wrap: break-word; }
@@ -208,6 +265,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   align-items: start;
   min-height: calc(100vh - 10rem);
+  min-height: calc(100svh - 10rem);
 }
 
 .cell {
@@ -219,6 +277,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   padding: 0 2rem 2.5rem;
   min-width: 0;
   min-height: calc(100vh - 10rem);
+  min-height: calc(100svh - 10rem);
 }
 
 .bars {
@@ -336,6 +395,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 
 .lamp-calm { animation: lamp-breathe 8s ease-in-out infinite; opacity: 0.55; }
 .lamp-hard-flicker { animation: lamp-flicker 300ms ease-out 10; }
+.pip-stage {
   position: relative;
   z-index: 3;
   margin: 0 auto;
@@ -527,9 +587,11 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .chain-track { height: 3px; background: var(--line); margin-top: 1rem; overflow: hidden; }
 .chain-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--amber);
-  transition: width 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 600ms var(--ease-signature);
 }
 .chain-payoff {
   margin-top: 0.75rem;
@@ -552,6 +614,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   gap: 1rem;
 }
 .note {
+  --tilt: 0deg;
   background: var(--paper);
   color: var(--paper-ink);
   padding: 1rem;
@@ -563,10 +626,10 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 }
 @keyframes pin-in {
   from { opacity: 0; transform: translateY(0.75rem) rotate(0deg) scale(0.92); }
-  to { opacity: 1; }
+  to { opacity: 1; transform: translateY(0) rotate(var(--tilt)) scale(1); }
 }
-.note:nth-child(odd) { transform: rotate(-2deg); }
-.note:nth-child(even) { transform: rotate(1.5deg); }
+.note:nth-child(odd) { --tilt: -2deg; }
+.note:nth-child(even) { --tilt: 1.5deg; }
 .note p { overflow-wrap: break-word; }
 .note-time {
   display: block;
@@ -659,7 +722,7 @@ input:focus, textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px 
   letter-spacing: 0.04em;
   line-height: 1.2;
   overflow: hidden;
-  transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease-out, background-color 180ms ease-out, color 180ms ease-out, box-shadow 180ms ease-out;
+  transition: transform var(--dur-quick) var(--ease-signature), border-color 180ms ease-out, background-color 180ms ease-out, color 180ms ease-out, box-shadow 180ms ease-out;
 }
 .btn svg { width: 1.2rem; height: 1.2rem; flex: none; position: relative; z-index: 1; }
 .btn span { position: relative; z-index: 1; transition: transform 200ms ease-out; }
@@ -797,13 +860,14 @@ input:focus, textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px 
   cursor: pointer;
 }
 .first-visit button:hover { color: var(--ink); }
+#first-visit-dismiss { min-width: 44px; min-height: 44px; padding: 0.25rem; }
 
 .orders { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.25rem; }
 .order-chip {
   font-family: var(--mono);
   font-size: 0.78rem;
   letter-spacing: 0.06em;
-  padding: 0.55rem 0.9rem;
+  padding: 0.75rem 1rem;
   border: 1px dashed var(--amber);
   border-radius: 999px;
   background: transparent;
@@ -838,14 +902,16 @@ input:focus, textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px 
 }
 .free-line:empty { display: none; }
 
-#punish-confirm-button { position: relative; overflow: hidden; }
+#punish-confirm-button { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #punish-confirm-button::after {
   content: "";
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: calc(var(--hold, 0) * 100%);
+  width: 100%;
+  transform: scaleX(var(--hold, 0));
+  transform-origin: left center;
   background: rgba(255, 255, 255, 0.18);
   pointer-events: none;
 }
@@ -857,12 +923,12 @@ input:focus, textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px 
   height: 0;
   z-index: 60;
   background: #000;
-  transition: height 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: height 600ms var(--ease-signature);
   pointer-events: none;
 }
 .letterbox-top { top: 0; }
 .letterbox-bottom { bottom: 0; }
-body.cinematic .letterbox { height: 7vh; }
+body.cinematic .letterbox { height: clamp(2.5rem, 7dvh, 5rem); }
 .fade-black {
   position: fixed;
   inset: 0;
@@ -932,7 +998,26 @@ body.cinematic .title-card { opacity: 1; }
   .tally-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .topbar-right { align-items: flex-start; }
   .topbar-status { text-align: left; }
-  .pip-photo { aspect-ratio: 4 / 5; }
+  .pip-photo { aspect-ratio: 4 / 3; object-position: center 25%; }
+}
+
+@media (max-width: 56rem) and (orientation: landscape) {
+  /* Landscape phone: keep the photo short so Talk and Smuggle are visible
+     without scrolling a full screen past the photo. */
+  .pip-stage { max-width: 22rem; }
+  .pip-photo { aspect-ratio: 16 / 9; }
+}
+
+@media (max-width: 22rem) {
+  .chain-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  /* No hover on touch, and the finger covers the torch circle. Show the
+     hidden marks faintly instead of hiding them behind a pointer that
+     never moves. */
+  .torch { -webkit-mask-image: none; mask-image: none; }
+  .torch-mark { opacity: 0.55; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -941,6 +1026,8 @@ body.cinematic .title-card { opacity: 1; }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  /* Scroll driven reveals still move even with collapsed durations. */
+  .panel, .pip-stage, .scroll-progress { animation: none !important; }
   .bars { transition: none; }
   .cell-empty-state .bars { transform: none; display: none; }
   .lamp-flicker { animation: none; }

@@ -19,7 +19,11 @@
   }
 
   var visitorId = getVisitorId();
-  var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  var reducedMotion = reducedMotionQuery.matches;
+  if (reducedMotionQuery.addEventListener) {
+    reducedMotionQuery.addEventListener("change", function (e) { reducedMotion = e.matches; });
+  }
   var lastState = null;
   var pollTimer = null;
   var lastNotesSeen = 0;
@@ -83,6 +87,26 @@
   };
 
   if (els.visitorId) { els.visitorId.textContent = visitorId; }
+
+  /* Scroll progress fallback: the CSS animation-timeline version only runs
+     in browsers that support it. Everywhere else, drive the same hairline
+     from scroll position with a rAF throttle. */
+  (function initScrollProgress() {
+    var bar = document.querySelector(".scroll-progress");
+    if (!bar) { return; }
+    if (window.CSS && CSS.supports && CSS.supports("animation-timeline: scroll()")) { return; }
+    var ticking = false;
+    function update() {
+      ticking = false;
+      var max = document.documentElement.scrollHeight - window.innerHeight;
+      var p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      bar.style.transform = "scaleX(" + p + ")";
+    }
+    window.addEventListener("scroll", function () {
+      if (!ticking) { ticking = true; window.requestAnimationFrame(update); }
+    }, { passive: true });
+    update();
+  })();
 
   function showError(problem, fix) {
     if (!els.errorBox) { return; }
@@ -194,7 +218,7 @@
       var li = document.createElement("li");
       li.className = "note";
       if (staggerNotes && !reducedMotion) {
-        li.style.animationDelay = (index * 120) + "ms";
+        li.style.animationDelay = (Math.min(index, 3) * 60) + "ms";
       }
       var p = document.createElement("p");
       p.textContent = text;
@@ -311,7 +335,7 @@
       });
     }
     if (els.chainFill) {
-      els.chainFill.style.width = Math.min(100, Math.round((notes / 5) * 100)) + "%";
+      els.chainFill.style.transform = "scaleX(" + (Math.min(100, Math.round((notes / 5) * 100)) / 100) + ")";
     }
     if (els.chainPayoff) {
       if (!open.yard) { els.chainPayoff.textContent = ""; }
