@@ -486,20 +486,6 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .faq-item dd { margin: 0; }
 .howto-steps { padding-left: 1.25rem; }
 .howto-steps li { margin: 0.6rem 0; }
-.strategy-list { list-style: none; padding: 0; }
-.strategy-list li {
-  margin: 0.75rem 0;
-  padding-left: 1rem;
-  border-left: 2px solid var(--amber);
-}
-.strategy-list strong { color: var(--ink); }
-.deadline-line {
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  letter-spacing: 0.08em;
-  color: var(--amber);
-  margin-bottom: 0.5rem;
-}
 .pip-stage::after {
   content: "";
   position: absolute;
