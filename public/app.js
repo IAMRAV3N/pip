@@ -686,6 +686,8 @@
           var back = preWipeIds.filter(function (id) { return ids.indexOf(id) !== -1; }).length;
           if (back > 0) { sameIdReceipt = back + " of " + preWipeIds.length + " notes back, same IDs."; }
           preWipeIds = null;
+          // Show the receipt at once instead of waiting for the next poll.
+          if (sameIdReceipt && lastState) { renderCellLog(lastState); }
         }
         lastNoteIds = ids;
       })
